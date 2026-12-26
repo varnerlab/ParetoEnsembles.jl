@@ -21,17 +21,16 @@ The Binh-Korn problem has two objectives and two constraints:
 The objective function returns an `n_objectives × 1` matrix. Constraint violations are handled via penalty terms:
 
 ```julia
-BIG = 1e10
-
+# Compute penalized objectives for the two decision variables.
 function objective_function(parameter_array)
-    x = parameter_array[1]
-    y = parameter_array[2]
 
-    obj_array = BIG * ones(2, 1)
+    # Evaluate the two squared distances before adding penalties.
+    x, y = parameter_array
+    obj_array = zeros(2, 1)
     obj_array[1] = 4.0 * (x^2) + 4.0 * (y^2)
     obj_array[2] = (x - 5)^2 + (y - 5)^2
 
-    # Constraint violations as penalties
+    # Penalize the negative part of each constraint margin.
     lambda_value = 100.0
     v1 = 25 - (x - 5.0)^2 - y^2
     v2 = (x - 8.0)^2 + (y - 3.0)^2 - 7.7
@@ -45,15 +44,18 @@ end
 
 ## Step 2: Define the Neighbor Function
 
-The neighbor function perturbs the current solution and enforces bounds:
+Each proposal uses the chain's generator and respects the coordinate bounds.
 
 ```julia
-function neighbor_function(parameter_array)
+# Accept the chain generator as the first argument.
+function neighbor_function(rng, parameter_array)
+
+    # Scale each coordinate by an independent relative perturbation.
     SIGMA = 0.05
     n = length(parameter_array)
-    new_params = parameter_array .* (fill(1, n) + SIGMA * randn(n))
+    new_params = parameter_array .* (1 .+ SIGMA .* randn(rng, n))
 
-    # Enforce bounds
+    # Enforce the coordinate bounds before scoring the proposal.
     lower = [0.0, 0.0]
     upper = [5.0, 3.0]
     return clamp.(new_params, lower, upper)
@@ -63,20 +65,22 @@ end
 ## Step 3: Define Acceptance and Cooling Functions
 
 ```julia
-function acceptance_probability_function(rank_array, temperature)
-    return exp(-rank_array[end] / temperature)
-end
+# Use the tentative rank of the proposed point, which is appended last.
+acceptance_probability_function(ranks, temperature) = exp(-last(ranks) / temperature)
 
-function cooling_function(temperature)
-    return 0.9 * temperature
-end
+# Decrease the temperature by ten percent per level.
+cooling_function(temperature) = 0.9 * temperature
 ```
 
 ## Step 4: Run the Optimization
 
-```julia
-using ParetoEnsembles
+Cooling by a factor of 0.9 from 1.0 to the default threshold of 0.0001 gives 88 active levels. Ten attempts per level plus initialization yield 881 evaluations per chain. Even if every point survives, the archive stays below its default cap of 1,000. This avoids discarding later tradeoffs solely because the archive is full.
 
+```julia
+using ParetoEnsembles  # Run the optimizer.
+using Random           # Create a repeatable generator for this example.
+
+# Start the chain at an interior point.
 initial_state = [2.5, 1.5]
 
 (EC, PC, RA) = estimate_ensemble(
@@ -86,8 +90,9 @@ initial_state = [2.5, 1.5]
     cooling_function,
     initial_state;
     rank_cutoff = 4.0,
-    maximum_number_of_iterations = 40,
-    show_trace = false
+    maximum_number_of_iterations = 10,
+    show_trace = false,
+    rng = MersenneTwister(42)
 )
 ```
 
@@ -111,9 +116,10 @@ pareto_params = PC[:, pareto_idx]
 
 ## Step 6: Enable Threaded Ranking
 
-For large archives, enable threaded Pareto ranking by setting `parallel_evaluation=true`:
+Set `parallel_evaluation=true` to distribute dominance comparisons across threads. Use the same seed to compare with the serial result.
 
 ```julia
+# Repeat the serial calculation using threaded rank updates.
 (EC, PC, RA) = estimate_ensemble(
     objective_function,
     neighbor_function,
@@ -121,17 +127,19 @@ For large archives, enable threaded Pareto ranking by setting `parallel_evaluati
     cooling_function,
     initial_state;
     rank_cutoff = 4.0,
-    maximum_number_of_iterations = 40,
+    maximum_number_of_iterations = 10,
     show_trace = false,
-    parallel_evaluation = true  # requires julia -t N
+    rng = MersenneTwister(42),
+    parallel_evaluation = true  # use julia -t N for multiple threads
 )
 ```
 
 ## Step 7: Multi-Chain Parallel Search
 
-For better Pareto front coverage, run multiple independent chains in parallel using [`estimate_ensemble_parallel`](@ref). Each starting point spawns one chain:
+Use [`estimate_ensemble_parallel`](@ref) to explore four starting points. Each chain gets its own generator.
 
 ```julia
+# Preserve the order of the starting points when comparing seeded runs.
 initial_states = [[2.5, 1.5], [0.5, 2.5], [4.0, 0.5], [1.0, 1.0]]
 
 (EC, PC, RA) = estimate_ensemble_parallel(
@@ -141,18 +149,15 @@ initial_states = [[2.5, 1.5], [0.5, 2.5], [4.0, 0.5], [1.0, 1.0]]
     cooling_function,
     initial_states;
     rank_cutoff = 4.0,
-    maximum_number_of_iterations = 40,
+    maximum_number_of_iterations = 10,
     show_trace = false,
     rng_seed = 42  # base seed for reproducibility
 )
 
+# Count retained and globally undominated solutions after merging.
 println("Solutions from $(length(initial_states)) chains: ", size(EC, 2))
 pareto_idx = findall(RA .== 0)
 println("Pareto-optimal: ", length(pareto_idx))
 ```
 
-## Biochemical Example
-
-For a more realistic application, see the `sample/biochemical/` directory in the repository.
-It demonstrates parameter estimation for a metabolic network model with four conflicting
-experimental data sets, including local refinement steps and ensemble visualization.
+The rank cutoff and size limit apply within each chain. After merging, `RA` counts dominators across all four archives. Select `RA .== 0` to analyze the combined front.

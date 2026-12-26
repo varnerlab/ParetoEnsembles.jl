@@ -4,6 +4,9 @@ using Random
 
 @testset "ParetoEnsembles.jl" begin
 
+    # Verify archive invariants with an independent reference implementation.
+    include("integrity.jl")
+
     @testset "Binh-Korn benchmark" begin
         mod = Module(:BinhKorn)
         Base.include(mod, "binh_korn_function.jl")
@@ -91,11 +94,10 @@ using Random
         mod = Module(:BinhKornRepr)
         Base.include(mod, "binh_korn_function.jl")
 
-        # Same seed should produce same results
-        rng1 = MersenneTwister(12345)
-        Random.seed!(42)
+        # Draw the starting point independently from the optimizer stream.
         initial_state = 2.0 .* (fill(1.0, 2) + 0.5 * randn(MersenneTwister(99), 2))
 
+        # Start the first run with a dedicated generator.
         (EC1, PC1, RA1) = estimate_ensemble(
             mod.objective_function, mod.neighbor_function,
             mod.acceptance_probability_function, mod.cooling_function,
@@ -104,6 +106,7 @@ using Random
             show_trace=false, rng=MersenneTwister(12345)
         )
 
+        # Repeat with a fresh generator initialized to the same seed.
         (EC2, PC2, RA2) = estimate_ensemble(
             mod.objective_function, mod.neighbor_function,
             mod.acceptance_probability_function, mod.cooling_function,
@@ -112,13 +115,10 @@ using Random
             show_trace=false, rng=MersenneTwister(12345)
         )
 
-        # Internal RNG is seeded, but neighbor_function uses global RNG,
-        # so results won't be identical. Just verify the RNG kwarg is accepted
-        # and produces valid output.
-        @test size(EC1, 1) == 2
-        @test size(EC2, 1) == 2
-        @test all(RA1 .>= 0)
-        @test all(RA2 .>= 0)
+        # Require identical solutions and ordering for a repeated seed.
+        @test EC1 == EC2
+        @test PC1 == PC2
+        @test RA1 == RA2
     end
 
     @testset "Pareto rank properties" begin
@@ -175,7 +175,10 @@ using Random
             rank_cutoff=1000, maximum_number_of_iterations=5,
             temperature_min=0.5, show_trace=false
         )
-        @test size(EC2, 2) >= size(EC, 2)
+
+        # Seven active levels with five proposals each can add at most 35 points.
+        @test 1 <= size(EC2, 2) <= 36
+        @test RA2 == reference_ranks(EC2)
 
         # Low rank_cutoff (aggressive pruning)
         (EC3, PC3, RA3) = estimate_ensemble(

@@ -1,86 +1,37 @@
 # Algorithm
 
-## Overview
+## One chain
 
-ParetoEnsembles combines **simulated annealing** with **Pareto ranking** to explore the solution space of multiobjective optimization problems. The algorithm maintains an archive of solutions and iteratively refines it by generating, evaluating, and filtering candidate solutions.
+ParetoEnsembles minimizes a fixed set of objectives. A chain starts at temperature 1.0 and evaluates its initial parameter vector once. This first solution has rank zero.
 
-## How It Works
+Each temperature above `temperature_min` gets exactly `maximum_number_of_iterations` attempts. A zero budget returns just the starting solution. For a completed run with a positive budget, the objective runs once plus the number of attempts per level times the number of active levels.
 
-### 1. Initialization
+1. The neighbor proposes a parameter vector from a private copy of the current state.
+2. The optimizer evaluates the proposal and temporarily adds its scores to the archive.
+3. The acceptance function receives tentative ranks, with the candidate last, and the current temperature. The optimizer accepts when a uniform draw in [0, 1) falls below the returned probability.
+4. Rejection restores the previous archive and leaves the chain in place. Acceptance moves the chain to the candidate and prunes the archive. The chain can move through points that pruning removes.
 
-The algorithm starts with a single solution (`initial_state`). It evaluates the objective function to seed the error cache and parameter cache.
+With `trace=true`, the optimizer records the temperature just used and the retained archive size after each level. For two objectives, supply `trace_reference_point` to include the area dominated by the archive up to that point. The hypervolume field is `NaN` when the area is unavailable. Cooling must return a finite lower temperature. The chain stops at or below the threshold.
 
-### 2. Inner Loop (Solution Generation)
+## Ranking and pruning
 
-At each temperature level, the algorithm runs `maximum_number_of_iterations` steps:
+A solution dominates another if it is at least as good in every objective and strictly better in at least one. A solution's rank counts its dominators in the current archive. Rank zero identifies the Pareto front. Equal objective vectors do not dominate each other, but both count when they dominate a third solution.
 
-1. **Generate** a candidate solution using `neighbor_function(current_best)`
-2. **Evaluate** the candidate with `objective_function(candidate)`
-3. **Append** the candidate to the archive temporarily
-4. **Rank** the new candidate incrementally against existing solutions (O(n·m) instead of full O(n²·m) re-rank)
-5. **Accept/reject**: compute `acceptance_probability_function(ranks, temperature)` and compare to a uniform random draw
-6. If accepted, **prune** the archive to retain only solutions with rank < `rank_cutoff`, then perform a full re-rank on the smaller pruned archive
-7. If rejected, **remove** the candidate from the archive and restore previous ranks
+The optimizer keeps ranks strictly below `rank_cutoff` and then enforces `maximum_archive_size`. If truncation is necessary, the optimizer prefers lower ranks and resolves ties in current archive order. When the archive is full of rank-zero solutions, this rule can exclude new tradeoffs. Check whether the cap binds before interpreting coverage or the frequency of retained parameters. An optimization archive alone does not establish posterior probabilities.
 
-### 3. Outer Loop (Cooling)
+For an archive with `n` solutions and `m` objectives, adding one candidate takes at most `n × m` coordinate comparisons in each direction. If A dominates B, every dominator of A also dominates B, and A itself adds another dominator of B. Thus A has lower rank. Pruning can never remove a dominator of a retained point, so the retained ranks stay valid.
 
-After exhausting iterations at a given temperature, `cooling_function(temperature)` reduces the temperature. The algorithm terminates when temperature drops below `temperature_min`.
+## Callbacks and reproducibility
 
-### 4. Output
+- Return one finite objective vector or single-column matrix of constant length. Leave the input parameters unchanged. Handle failed evaluations explicitly, for example by returning a scientifically justified finite penalty for infeasible parameters.
+- A neighbor may update and return the private parameter copy. To control proposal draws, define `neighbor_function(rng, x)` and use the supplied generator for all randomness. A method accepting just `x` takes precedence if both signatures apply. Draws from the task's default generator remain outside an explicitly supplied generator's control.
+- Return a finite acceptance probability in [0, 1]. A common rule is `exp(-last(ranks) / temperature)`, which always accepts a rank-zero candidate.
+- A geometric schedule such as `t -> 0.9t` works with a positive stopping threshold.
 
-The final archive contains the retained solutions: their objective values, parameter vectors, and Pareto ranks.
+## Parallel execution
 
-## Pareto Ranking
+Use `julia -t N` to enable multiple threads. Setting `parallel_evaluation=true` distributes dominance checks across threads. The objective for an individual proposal runs once.
 
-A solution **strictly dominates** another if it is at least as good in every objective and strictly better in at least one. The **Pareto rank** of a solution is the number of other solutions in the archive that strictly dominate it.
+[`estimate_ensemble_parallel`](@ref) runs one chain per starting vector. Each generator depends on `rng_seed` and the starting vector's index. Keep the starting order and Julia environment fixed for repeatable comparisons. Use deterministic scoring, acceptance probabilities and cooling. Callbacks run concurrently and must keep mutable working storage private.
 
-- **Rank 0**: the solution is on the Pareto front (not dominated by any other solution)
-- **Rank k > 0**: k solutions in the archive dominate this one
-
-Identical solutions (equal in all objectives) do **not** dominate each other — they all receive the same rank.
-
-By filtering with `rank_cutoff`, the archive is kept focused on near-optimal solutions. A hard `maximum_archive_size` cap provides an additional safety net against unbounded archive growth.
-
-## Performance Optimizations
-
-### Incremental Ranking
-
-When a single candidate is added, only O(n·m) pairwise comparisons are needed (the new solution vs. each existing one), rather than recomputing all O(n²·m) pairs from scratch. Full re-ranking is only performed after pruning, when the archive is small.
-
-### Pop-on-Reject
-
-Rejected candidates are immediately removed from the archive. This prevents archive bloat between accepted moves, keeping n small and all subsequent ranking operations fast.
-
-### Archive Size Cap
-
-The `maximum_archive_size` keyword argument (default 1000) enforces a hard upper bound. If the archive exceeds this size after pruning, only the best-ranked solutions are retained.
-
-## Parallel Execution
-
-### Threaded Ranking
-
-Set `parallel_evaluation=true` in `estimate_ensemble` to use `Threads.@threads` for Pareto ranking computations. This parallelizes the per-solution dominance checks across available threads. Requires Julia started with multiple threads (`julia -t N`).
-
-### Multi-Chain Parallelism
-
-[`estimate_ensemble_parallel`](@ref) runs multiple independent simulated annealing chains in parallel — one per starting point — then merges their archives and re-ranks. This is embarrassingly parallel and provides:
-
-- Near-linear speedup with thread count
-- Better Pareto front coverage from diverse starting points
-- Deterministic per-chain RNG for reproducibility
-
-## User-Defined Functions
-
-| Function | Signature | Purpose |
-|----------|-----------|---------|
-| `objective_function` | `(params) -> Matrix{Float64}` | Returns `n_objectives × 1` array of objective values |
-| `neighbor_function` | `(params) -> Vector{Float64}` | Perturbs the current best to generate a candidate |
-| `acceptance_probability_function` | `(rank_array, temperature) -> Float64` | Returns probability of accepting (typically `exp(-rank/T)`) |
-| `cooling_function` | `(temperature) -> Float64` | Returns reduced temperature (typically `α * T` with `0 < α < 1`) |
-
-### Tips for Callback Design
-
-- **Objective function**: Use penalty terms for constraint violations (see the Binh-Korn test for an example).
-- **Neighbor function**: Include bound enforcement to keep parameters feasible. Multiplicative perturbation (`params .* (1 .+ σ * randn(n))`) works well for positive parameters.
-- **Acceptance probability**: `exp(-rank[end] / temperature)` is a common choice — it accepts low-rank (good) solutions readily and becomes more selective as temperature decreases.
-- **Cooling function**: Geometric cooling `α * temperature` with `α ∈ [0.8, 0.95]` provides a good balance between exploration and convergence.
+The optimizer concatenates the surviving solutions in chain order and recomputes ranks across the merged archive. The cutoff and size limit apply per chain. A point may gain dominators from other chains. Use [`pareto_front`](@ref) to select the globally undominated points in the merged archive. When tracing is enabled, the fourth output contains the individual logs in chain order.
