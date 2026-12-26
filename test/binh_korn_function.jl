@@ -32,13 +32,14 @@ function objective_function(parameter_array)
 end
 
 # Generates new parameter array, given current array -
-function neighbor_function(parameter_array)
+function neighbor_function(rng, parameter_array)
 
+  # Set the relative proposal scale for both coordinates.
   SIGMA = 0.05
   number_of_parameters = length(parameter_array)
 
   # calculate new parameters -
-  new_parameter_array = parameter_array.*(fill(1, number_of_parameters)+SIGMA*randn(number_of_parameters))
+  new_parameter_array = parameter_array.*(fill(1, number_of_parameters)+SIGMA*randn(rng, number_of_parameters))
 
   # Check the bound constraints -
   LOWER_BOUND = [0,0]

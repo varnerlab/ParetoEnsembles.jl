@@ -2,7 +2,7 @@
 
 **Pareto Optimal Ensemble Techniques for multiobjective optimization in Julia.**
 
-ParetoEnsembles.jl implements a simulated annealing algorithm combined with Pareto ranking to generate ensembles of near-optimal solutions for multiobjective optimization problems. Rather than returning a single "best" solution, ParetoEnsembles produces an archive of solutions that approximate the Pareto front — the set of solutions where no objective can be improved without worsening another.
+ParetoEnsembles.jl combines simulated annealing and Pareto ranking to find tradeoffs among several objectives. Each run returns the retained solutions, their scores and the number of solutions that dominate each one.
 
 ## Installation
 
@@ -13,54 +13,39 @@ Pkg.add(url="https://github.com/varnerlab/ParetoEnsembles.jl")
 
 ## Quick Start
 
-ParetoEnsembles requires four user-defined callback functions:
+The [tutorial](tutorial.md) develops a constrained example. This smaller problem minimizes squared distances to two targets.
 
 ```julia
-using ParetoEnsembles
+using ParetoEnsembles  # Estimate and filter an archive.
+using Random           # Seed both proposal and acceptance draws.
 
-# Define your problem-specific functions:
-# objective_function(params)    -> n_objectives × 1 error array
-# neighbor_function(params)     -> perturbed parameter vector
-# acceptance_probability_function(ranks, temp) -> Float64
-# cooling_function(temp)        -> new_temperature
+# Define the two objectives and annealing rules.
+objective_function(x) = [sum(abs2, x), sum(abs2, x .- 1)]
+neighbor_function(rng, x) = x .+ 0.1 .* randn(rng, length(x))
+acceptance_probability_function(ranks, t) = exp(-last(ranks) / t)
+cooling_function(t) = 0.9t
 
-initial_params = rand(10)  # starting point
-
-(error_cache, parameter_cache, rank_array) = estimate_ensemble(
-    objective_function,
-    neighbor_function,
-    acceptance_probability_function,
-    cooling_function,
-    initial_params;
-    rank_cutoff = 4.0,
-    maximum_number_of_iterations = 40,
-    show_trace = false
+# Retain the paired scores and parameters on the estimated front.
+archive = estimate_ensemble(
+    objective_function, neighbor_function, acceptance_probability_function,
+    cooling_function, [0.5]; rng=MersenneTwister(42), show_trace=false
 )
-
-# Find Pareto-optimal solutions
-optimal_idx = findall(rank_array .== 0)
+front_errors, front_parameters = pareto_front(archive...)
 ```
 
-### Parallel Execution
+### Parallel execution
 
-Run multiple chains in parallel for better Pareto front coverage (requires `julia -t N`):
+Start Julia with multiple threads to run chains concurrently. The returned ranks describe the combined archive.
 
 ```julia
-starts = [rand(10) for _ in 1:4]  # one starting point per chain
-
-(EC, PC, RA) = estimate_ensemble_parallel(
-    objective_function,
-    neighbor_function,
-    acceptance_probability_function,
-    cooling_function,
-    starts;
-    rank_cutoff = 4.0,
-    maximum_number_of_iterations = 40,
-    show_trace = false
+# Start one chain at each target.
+errors, parameters, ranks = estimate_ensemble_parallel(
+    objective_function, neighbor_function, acceptance_probability_function,
+    cooling_function, [[0.0], [1.0]]; rng_seed=42, show_trace=false
 )
 ```
 
 ## References
 
-- Song S, Chakrabarti A, and J. Varner (2010). Identifying ensembles of signal transduction models using Pareto Optimal Ensemble Techniques (ParetoEnsembles). *Biotechnology Journal*. DOI: [10.1002/biot.201000059](http://www.ncbi.nlm.nih.gov/pmc/articles/PMC3021968/)
-- Bassen D, Vilkhovoy M, Minot M, Butcher J and J. Varner (2016). JuParetoEnsembles: A Constrained Multiobjective Optimization Approach to Estimate Biochemical Model Ensembles in the Julia Programming Language. *bioRxiv*. DOI: [10.1101/056044](http://biorxiv.org/content/early/2016/05/30/056044)
+- Song S, Chakrabarti A, and J. Varner (2010). Identifying ensembles of signal transduction models using Pareto Optimal Ensemble Techniques (POETs). *Biotechnology Journal*. DOI: [10.1002/biot.201000059](http://www.ncbi.nlm.nih.gov/pmc/articles/PMC3021968/)
+- Bassen D, Vilkhovoy M, Minot M, Butcher J and J. Varner (2016). JuPOETs: A Constrained Multiobjective Optimization Approach to Estimate Biochemical Model Ensembles in the Julia Programming Language. *bioRxiv*. DOI: [10.1101/056044](http://biorxiv.org/content/early/2016/05/30/056044)

@@ -6,7 +6,7 @@ makedocs(
     modules = [ParetoEnsembles],
     authors = "Jeffrey Varner <jdv27@cornell.edu>",
     format = Documenter.HTML(
-        canonical = "https://varnerlab.github.io/POETs.jl",
+        canonical = "https://varnerlab.github.io/ParetoEnsembles.jl",
     ),
     pages = [
         "Home" => "index.md",
